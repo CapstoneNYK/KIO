@@ -1,6 +1,6 @@
 # KIO
 
-키오스크 도우미 AI
+음성으로 주문하고 결제까지 도와주는 키오스크 도우미 AI
 
 ### 기간
 
@@ -28,16 +28,21 @@
       <img src="https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white">
     </td>
     <td align="center">
-      <img src="https://img.shields.io/badge/flask-%23000.svg?style=for-the-badge&logo=flask&logoColor=white"><br>
-      <img src="https://img.shields.io/badge/mysql-4479A1.svg?style=for-the-badge&logo=mysql&logoColor=white"><br>
+      <img src="https://img.shields.io/badge/fastapi-009688.svg?style=for-the-badge&logo=fastapi&logoColor=white"><br>
+      <img src="https://img.shields.io/badge/sqlite-003B57.svg?style=for-the-badge&logo=sqlite&logoColor=white"><br>
       <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54">
     </td>
     <td align="center">
-      <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54"><br>
-      <img src="https://img.shields.io/badge/chatGPT-74aa9c?style=for-the-badge&logo=openai&logoColor=white">
+      <img src="https://img.shields.io/badge/ollama-000000.svg?style=for-the-badge&logo=ollama&logoColor=white"><br>
+      <img src="https://img.shields.io/badge/langchain-1C3C3C.svg?style=for-the-badge&logo=langchain&logoColor=white"><br>
+      <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54">
     </td>
   </tr>
 </table>
+
+- **LLM**: Ollama `qwen2.5:7b-instruct` (규칙으로 처리하지 못한 말만 보조로 사용)
+- **음성 인식(STT)**: faster-whisper / **음성 출력(TTS)**: edge-tts
+- **관리자 페이지**: React + Vite + Tailwind + Recharts (`kio-admin`)
 
 ### 규칙 정리
 
@@ -60,12 +65,32 @@
 
 ### 폴더 구조 요약
 
+| 폴더 이름       | 역할                                               |
+| --------------- | -------------------------------------------------- |
+| `kio-frontend/` | 손님용 키오스크 화면 (React, 포트 5173)            |
+| `kio-admin/`    | 관리자 페이지 (메뉴·할인·주문·통계, 포트 5174)     |
+| `kio-backend/`  | FastAPI 서버 (음성 인식, 대화 처리, 주문·관리자 API) |
+
+#### kio-frontend / kio-admin (`src/`)
+
 | 폴더 이름     | 역할                        |
 | ------------- | --------------------------- |
 | `api/`        | API 요청 관련 코드          |
 | `assets/`     | 이미지, 아이콘 등 정적 자원 |
 | `components/` | 재사용 가능한 UI 컴포넌트   |
+| `data/`       | 정적 데이터                 |
 | `pages/`      | 라우팅되는 페이지 컴포넌트  |
 | `utils/`      | 유틸리티 함수               |
 | `store/`      | 상태 관리 관련 코드         |
 | `types/`      | TypeScript 타입 정의        |
+
+#### kio-backend
+
+| 폴더 이름     | 역할                                                       |
+| ------------- | ---------------------------------------------------------- |
+| `ai/`         | 말 → 주문 처리 (STT 보정, 의도 분류, 주문·장바구니·되묻기) |
+| `app/admin/`  | 관리자 API, 메뉴·주문·할인 DB (SQLite)                     |
+| `app/voice/`  | 음성 인식(STT)·음성 출력(TTS) API                          |
+| `app/coupon/` | 쿠폰 바코드 API                                            |
+| `data/`       | 로그·보정 사전 등 데이터                                   |
+| `eval/`       | 평가 코드와 시뮬레이션                                     |
