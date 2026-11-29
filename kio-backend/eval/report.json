@@ -48,14 +48,14 @@
     "failures": []
   },
   "추가셋 / 조건 추천": {
-    "correct": 24,
-    "total": 24,
+    "correct": 35,
+    "total": 35,
     "accuracy": 100.0,
     "failures": []
   },
   "overall_rules": {
-    "correct": 307,
-    "total": 307,
+    "correct": 318,
+    "total": 318,
     "accuracy": 100.0
   },
   "대화형 / 되묻기 이어 받기": {
@@ -76,10 +76,16 @@
     "accuracy": 100.0,
     "failures": []
   },
+  "규칙 / 디카페인 안내·시간대 추천·인기 질문": {
+    "correct": 42,
+    "total": 42,
+    "accuracy": 100.0,
+    "failures": []
+  },
   "intent_rules": {
-    "decided": 106,
+    "decided": 107,
     "total": 150,
-    "right": 106,
+    "right": 107,
     "wrong": []
   },
   "장바구니 명령 경로 (로그 케이스)": {
