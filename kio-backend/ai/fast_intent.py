@@ -8,6 +8,7 @@ from typing import Optional
 from ai.entity import extract_menu
 from ai.korean import normalize_text, rx as _rx
 from ai.payment import extract_payment_method
+from ai.preference import has_price_condition
 
 
 
@@ -83,6 +84,10 @@ def fast_classify(query: str, menu_names: Optional[list] = None) -> Optional[str
 
     # [4] 디카페인 질문. 주문 동사·수량·번호가 없을 때만 recommend
     if _RE_CAFFEINE_ASK.search(t) and not _RE_ORDER_VERB.search(_RE_INFO_VERB.sub("", t)) and not _RE_HAS_QTY.search(t) and not _RE_ORDINAL.search(t):
+        return "recommend"
+
+    # [4-b] 가격 조건 말('제일 싼 거 줘', '3천원 이하 뭐 있어', '비싼 거')은 조건 추천이 처리한다. 메뉴 이름·결제 이야기가 있으면 제외
+    if not menu and not method and not re.search(normalize_text("결제|계산|카드"), t) and has_price_condition(query):
         return "recommend"
 
     # [5] 추천 단어가 있는 경우. '2번으로 주세요'처럼 번호+주문동사면 추천이 아니라 order

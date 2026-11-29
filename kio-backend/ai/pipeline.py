@@ -29,12 +29,13 @@ from ai.followup import (
     resolve_single_recommended,
 )
 from ai.intent import classify_intent
+from ai.vocab import TEMP_CONFLICT
 from ai.korean import normalize_text
 from ai.logging_utils import log_intent_query
 from ai.memo import memo_menu, memo_request, order_memo, with_memo
 from ai.emphasis import clean_terms, emphasize
 from ai.entity import extract_packaging
-from ai.menu_match import alias_answer, expand_partial_names, ingredient_answer, missing_menu_answer, resolve_owned_aliases
+from ai.menu_match import non_menu_item_answer, non_menu_sorry, non_menu_word, alias_answer, expand_partial_names, ingredient_answer, missing_menu_answer, resolve_owned_aliases
 from ai.order import (
     _is_noise_menu,
     _josa,
@@ -73,6 +74,7 @@ from ai.session import current_state, set_session
 # ── 응답을 만드는 보조 함수들 ──
 # LLM(Ollama)이 꺼져 있거나 늦을 때 쓰는 대체 답변
 # 답을 모르거나 유추도 안 될 때: 키오스크가 억지로 답하지 않고 직원에게 묻도록 안내한다
+from ai.dialog_phrases import TEMP_CONFLICT as P_TEMP_CONFLICT
 _LLM_FAIL_ANSWER = "죄송해요, 제가 답해 드리기 어려운 내용이에요. **카운터 직원**에게 문의해 주세요."
 _UNKNOWN_MARKERS = ("알 수 없", "알수 없", "모르겠", "정보가 없", "답변드리기 어렵", "답변할 수 없")
 
@@ -335,7 +337,14 @@ def _step_cart_command(ctx: Ctx) -> dict | None:
     actions = command.get("cart_actions") or []
     if method and actions and all(a.get("type") == "set_packaging" for a in actions):
         return payment_response(ctx.query, ctx.cart_items)
-    return {"question": ctx.query, **command}
+    resp = {"question": ctx.query, **command}
+    # "더 주문하실 거 있으세요?" 단계에서 "샷 추가 해줘"처럼 방금 담은 메뉴를 고치면, 고친 뒤에도 그 질문을 이어서 한다
+    if ctx.dialog and (ctx.dialog or {}).get("stage") == "more" and resp.get("intent") == "modify" and resp.get("dialog") is None:
+        again = current_question(ctx.dialog)
+        if again:
+            resp["dialog"] = ctx.dialog
+            resp["answer"] = f"{resp.get('answer', '')} {again}".strip()
+    return resp
 
 
 # [3] 담아 둔 메뉴에 대한 요청사항 메모
@@ -403,6 +412,11 @@ def _step_quick_answers(ctx: Ctx) -> dict | None:
         remember_asked(info[1][0] if len(info[1]) == 1 else None)  # 다음 "그걸로 주세요" 용
         return {"question": query, "intent": "qa", "answer": info[0]}
 
+    if not extract_menu(query, menu_names):  # 베이커리·디저트·식사처럼 메뉴판에 아예 없는 것 → "죄송합니다. …는 없는 메뉴입니다."
+        no_item = non_menu_item_answer(query, menus)
+        if no_item:
+            return {"question": query, "intent": "qa", "answer": no_item}
+
     for matched in (alias_answer(query, menus), ingredient_answer(query, menus)):
         if matched:  # 메뉴판에 없는 이름 -> 비슷한 메뉴 / 재료·과일이 들어간 메뉴 목록
             remember_recommended(matched[1])
@@ -435,10 +449,22 @@ def _handle_order(ctx: Ctx) -> dict:
     if named:  # 여러 메뉴 중 못 알아들은 것이 있으면 조용히 빼지 않고 알려 준다
         for guess in unmatched_order_parts(ctx.query, menu_names):
             notices.append(f"{_josa(guess, '은', '는')} 메뉴에서 찾지 못해 빼고 담았어요.")
+    if named:  # "아메리카노랑 케이크 주세요" — 메뉴판에 없는 것은 조용히 빼지 않고 없다고 알린다
+        gone = non_menu_word(ctx.query, menus)
+        if gone:
+            notices[:] = [n for n in notices if gone not in n]  # '메뉴에서 찾지 못해 빼고 담았어요'와 겹치면 하나만 남긴다
+            notices.append(non_menu_sorry(gone))
     if named and wants_pay_now(ctx.query):
         # "아아 두 잔 결제", "라떼 하나 카드요"처럼 주문과 결제를 한 번에 말하면 되묻지 않고 바로 결제로 간다
         return order_and_pay_now(ctx.query, orders, named, sold_out, menus, stock_notices + notices)
+    conflict = bool(re.search(TEMP_CONFLICT, normalize_text(ctx.query)))
+    if conflict and len(named) == 1:  # "뜨거운 아이스 아메리카노" — 온도를 정해 둔 것으로 치지 않고 다시 묻는다
+        named[0]["temp_explicit"] = False
+    else:
+        conflict = False
     started = start_dialog(named, menus) if named else None
+    if started is not None and conflict:
+        started["answer"] = f"{P_TEMP_CONFLICT} {started['answer']}"
     if started is not None:
         # 온도를 되물을 거라 '아이스로 담았어요' 안내는 뺀다
         keep = [n for n in stock_notices + notices if not n.startswith("온도를 말씀하지 않으셔서")]

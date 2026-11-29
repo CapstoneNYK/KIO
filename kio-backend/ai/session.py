@@ -26,6 +26,7 @@ class ConversationState:
     pending_temp: list = field(default_factory=list)       # "따뜻한 커피"처럼 종류 고르기 전에 말한 온도 ('핫'/'아이스')
     last_reco_query: str = ""                               # 마지막으로 '추천해줘'라고 한 말("다른 거 없어?"가 이어받을 조건)
     shown: list = field(default_factory=list)              # 그 요청으로 이미 보여 준 추천 메뉴 이름들(다음 추천에서 뺀다)
+    price_ref: tuple = ()                                   # 방금 보여 준 추천 메뉴의 (최저가, 최고가) — "다음 가격대", "더 비싼 거"의 기준
     touched: float = field(default_factory=time.time)      # 마지막으로 쓴 시각
 
 
@@ -40,6 +41,14 @@ def get_state(session_id: str = "") -> ConversationState:
     st = _STATES.setdefault(session_id or "", ConversationState())
     st.touched = now
     return st
+
+
+# 세션 상태 삭제(session_id 를 안 주면 전부)
+def reset_state(session_id: str | None = None) -> None:
+    if session_id is None:
+        _STATES.clear()
+    else:
+        _STATES.pop(session_id, None)
 
 
 # ── 지금 처리 중인 요청의 세션 ──

@@ -70,4 +70,8 @@ ASK_MORE_SHORT = "더 필요한 건 없으세요?"
 AGAIN_ADDED = "**{item}** 더 담았어요."
 
 # 묻는 도중 메뉴를 바꿨을 때 문구
+TEMP_CONFLICT = "따뜻하게와 차갑게가 같이 들렸어요."
 MENU_SWAPPED = "알겠어요, {new} 쪽으로 바꿀게요."
+DECAF_SWAPPED = "알겠어요, {new} 쪽으로 바꿀게요."
+DECAF_ALREADY = "이미 디카페인이에요."
+DECAF_NONE = "죄송합니다. {menu} 메뉴는 디카페인이 없어요."

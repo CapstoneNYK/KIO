@@ -323,6 +323,23 @@ def eval_features(menus):
     from eval.cases_extra import UNMATCHED_PART_CASES
     for text, want in UNMATCHED_PART_CASES:
         check(text, unmatched_order_parts(text, [m["name"] for m in menus]), want)
+    from ai.decaf import decaf_phrase as _dp
+    from ai.fast_intent import fast_classify
+    from ai.menu_match import non_menu_word
+    from ai.vocab import TEMP_CONFLICT
+    from eval.cases_extra import DECAF_MERGE_CASES, NON_MENU_CASES, PRICE_CASES, TEMP_CONFLICT_CASES
+    import re as _re
+    for text, want in DECAF_MERGE_CASES:
+        check(text, _dp(text, menus), want)
+    for text, first in PRICE_CASES:
+        check(text + " (분류)", fast_classify(text, [m["name"] for m in menus]), "recommend")
+        rec = recommend_by_conditions(text, menus)
+        got = (rec.menus[0] if rec and rec.menus else "").removeprefix("아이스 ").removeprefix("핫 ")
+        check(text + " (첫 추천)", got, first)
+    for text, want in NON_MENU_CASES:
+        check(text, non_menu_word(text, menus), want)
+    for text, want in TEMP_CONFLICT_CASES:
+        check(text, bool(_re.search(TEMP_CONFLICT, normalize_text(text))), want)
     from ai.menu_match import expand_partial_names
     from eval.cases_extra import PARTIAL_NAME_CASES
     for text, want in PARTIAL_NAME_CASES:
