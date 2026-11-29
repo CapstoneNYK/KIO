@@ -17,7 +17,7 @@ from ai.entity import (
     fix_stt_errors,
 )
 from ai.dialog import _HOT as _HOT_W, _ICE as _ICE_W
-from ai.korean import normalize_text
+from ai.korean import normalize_text, unify_ae_e
 from ai.order import _is_noise_menu
 from ai.preference import find_alternatives
 from ai.session import current_state
@@ -79,7 +79,14 @@ def another_request(query: str) -> tuple[str, list[str]] | None:
 # 한 번 쓰면 기억을 비운다. 열린 되묻기(dialog)가 있으면 그 답일 수 있으니 건드리지 않는다.
 def affirm_to_order(query: str, has_dialog: bool) -> str | None:
     st = current_state()
-    if len(st.last_recommended) == 1 and not has_dialog and _RE_AFFIRM.match(normalize_text(query)):
+    qn = normalize_text(query)
+    if len(st.last_recommended) == 1 and not has_dialog:
+        base = normalize_text(st.last_recommended[0].removeprefix("핫 ").removeprefix("아이스 "))
+        if base and qn.startswith(base):  # "에스프레소? 그래" — 추천받은 메뉴 이름을 되묻듯 말하고 긍정한 경우
+            rest = qn[len(base):].lstrip("?.!~ ")
+            if rest and _RE_AFFIRM.match(rest):
+                qn = rest
+    if len(st.last_recommended) == 1 and not has_dialog and _RE_AFFIRM.match(qn):
         menu = st.last_recommended[0]
         st.last_recommended.clear()
         return f"{menu} 하나 주세요"
@@ -87,7 +94,8 @@ def affirm_to_order(query: str, has_dialog: bool) -> str | None:
 
 
 # '네/응/그걸로' 같은 짧은 긍정. 추천 메뉴가 하나뿐일 때 이 말이면 그 메뉴를 주문으로 본다
-_RE_AFFIRM = re.compile(r"^(?:네|넵|예|응|어|음|그래|그래요|좋아|좋아요|그럼|맞아|맞아요|그걸로|그거|그걸로요|그걸로할게|그걸로주세요|그걸로줘)[.!~요]*$")
+# normalize_text 가 '래→레'로 통일하므로 패턴도 같이 통일해야 '그래/맞아요'가 걸린다("그래"가 안 걸리던 문제)
+_RE_AFFIRM = re.compile(unify_ae_e(r"^(?:네|넵|예|응|어|음|그래|그래요|좋아|좋아요|그럼|맞아|맞아요|그걸로|그거|그걸로요|그걸로할게|그걸로주세요|그걸로줘|그렇게|그렇게해|그렇게해줘|오케이|ok|좋죠|좋습니다|그게좋겠어요)[.!~요]*$"))
 
 
 # '그걸/그거/이거' 처럼 앞의 메뉴를 가리키는 말

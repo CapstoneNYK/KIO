@@ -202,6 +202,18 @@ _RE_ORD_N = _rx(r"(\d+)번(?:째)?|(첫|두|세|네)번째")
 _ORD_WORD = {"첫": 1, "두": 2, "세": 3, "네": 4}
 _RE_PENDING_LAST = _rx(r"마지막|맨끝|나중|뒤에")
 _RE_PLAIN_LINE = _rx(r"옵션\s*(?:없|안)|기본|그냥|아무것도\s*(?:없|안)")  # '옵션 없는 거'
+# '샷 두 개 추가'의 '두 개'는 추가 주문 수량이 아니라 샷 횟수라서, 수량인지 판별하기 전에 지운다
+def _strip_shot_count(t: str) -> str:
+    from ai.entity import _SHOT_AFTER_NUM, _SHOT_NUM_STRIP
+    return _SHOT_NUM_STRIP.sub(" ", _SHOT_AFTER_NUM.sub(" ", t))
+
+
+# 샷 추가 요청 말투에서 샷과 관련된 부분(남는 글자가 거의 없으면 '샷 추가만 말한 것')
+_RE_SHOT_PHRASE = re.compile(
+    r"(?:샷|샤)(?:을|를)?(?:더)?추가|추가샷|(?:\d+|한|하나|두|둘|세|셋|네|넷|다섯)(?:번|개|게|샷)|샷|샤"
+    r"|해줘|해주세요|헤줘|헤주세요|넣어줘|넣어주세요|해줄래|해줄래요|좀|도|만|더|줘|주세요|요|해|으로|로|이요|할게|할께|하겠")
+
+
 _RE_NEW_ORDER_QTY = _rx(r"\d+(?:잔|개|컵)|[한두세네다섯]잔|[한두세네]개|하나|둘|셋|넷|더")  # 추가 주문으로 보이는 수량 표현
 # 주문/결제 말투 — 되묻기 답변이 아니라 새 주문으로 보이는 경우를 걸러냄. [겹침] fast_intent._RE_ORDER_VERB 과 비슷
 _RE_ORDER_TALK = _rx(r"주세요|주셔|줘|담아|주문|결제|계산")
@@ -533,6 +545,9 @@ def _temperature_correction(t: str, target: Optional[str], temp: Optional[str], 
 # 메뉴 없이 '포장할게요/여기서 먹을게요'만 말한 경우
 def _packaging_only(text: str, t: str, menu_names: list) -> Optional[dict]:
     """"가지고 갈게", "포장할게요", "여기서 먹을게요"처럼 메뉴 없이 먹고가기/가져가기만 말한 경우."""
+    from ai.preference import has_price_condition  # "여기서 제일 싼 거 주세요"는 매장 식사가 아니라 가격 조건 추천이다
+    if has_price_condition(text):
+        return None
     if len(t) > 16 or re.search(r"\d", t) or _RE_NON_CART.search(t) or extract_menu(text, menu_names):
         return None
     packaging = extract_packaging(text)
@@ -649,12 +664,29 @@ def _detect_cart_command(text: str, cart_items: list, menus: list) -> Optional[d
 
     # [6-b] '아메리카노에 샷 추가해줘' — 담긴 메뉴 이름 바로 뒤에 '에/에는'이 붙으면(담은 말이 없어도) 새 주문이 아니라 담긴 메뉴의 옵션 변경.
     #       같은 메뉴가 여러 줄이면 _set_options 가 '어느 줄이요?'를 되묻는다. 수량('한 잔')이나 '해서'가 붙은 말은 새 주문이라 건드리지 않는다
-    if (target0 and target0 in cart_menus and not _RE_NEW_ORDER_QTY.search(t)
+    if (target0 and target0 in cart_menus and not _RE_NEW_ORDER_QTY.search(_strip_shot_count(t))
             and re.search(re.escape(normalize_text(target0)) + r"(?:에는|에다가|에다|에도|에)(?!서)", t)
             and not _RE_CANCEL_STRONG.search(t) and not _RE_CHANGE.search(t) and not _RE_REPLACE_SPLIT.search(t)):
         new_details = extract_option_details(text)
         if new_details:
             return _set_options(t, cart, target0, target_temp0, new_details, by_name)
+
+    # [6-c] '샷 추가 두 개 해줘'처럼 메뉴 이름 없이 샷 추가만 말하면, 담긴 것이 있을 때 가장 최근에 담은 줄에 적용한다
+    if not target0 and cart and not _RE_CANCEL_STRONG.search(t) and not _RE_CHANGE.search(t):
+        shots = [d for d in extract_option_details(text) if d.get("kind") == "shot"]
+        rest = _RE_SHOT_PHRASE.sub("", t)
+        if shots and len(rest) <= 1:  # 샷 말고 다른 말이 거의 없을 때만(새 주문·질문과 섞이지 않게)
+            last = cart[-1]
+            return _set_options(t, cart, last["menu"], last["temperature"], shots, by_name)
+
+    # [6-d] "샷 4번만 할게요" / "아 아니다 그냥 4번만 할게요" — 샷 횟수만 말해서 방금 담은(샷이 붙은) 줄의 샷 횟수를 고친다
+    if not target0 and cart and not _RE_CANCEL_STRONG.search(t):
+        from ai.entity import shot_count_only
+        n, said_shot = shot_count_only(text)
+        last = cart[-1]
+        if n and (said_shot or any(_kind_of(o["name"]) == "shot" for o in last["options"])):
+            detail = {"kind": "shot", "name": "샷추가", "count": n}
+            return _set_options("", cart, last["menu"], last["temperature"], [detail], by_name, forced=[last])
 
     # [7] 이 말이 어떤 종류의 명령인지 플래그로 정리: 전체삭제 / 취소 / 변경 / 교체
     #     (특정 메뉴를 말하면서 '다 취소'라고 하면 장바구니 전체가 아니라 그 메뉴만 대상)

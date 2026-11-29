@@ -7,6 +7,7 @@ from typing import Optional
 from ai.vocab import HOT_CORE, HOT_EXTRA_PREFERENCE, ICE_CORE, ICE_EXTRA_PREFERENCE
 from ai.korean import NUM_WORDS_5, normalize_text, rx as _rx, to_int
 from ai import season as _season
+from ai.session import current_state
 from ai.season import season_of, seasonal_rank, sort_by_season
 
 
@@ -82,7 +83,23 @@ _AUDIENCES = [
 _COFFEE_CATEGORIES = ["커피", "디카페인"]
 
 # '저렴/가성비' — 가격 정렬 요청
-_RE_CHEAP = _rx(r"저렴|싼거|싸게|싼음료|가성비|제일싼|가장싼")
+# '비싼 거'의 '싼거'가 저렴으로 잡히지 않게 '싼' 앞이 '비'면 제외한다
+_RE_CHEAP = _rx(r"저렴|(?<!비)싼(?:거|걸|것|메뉴|음료)|(?<!비)싸게|가성비|제일싼|가장싼|젤싼|최저가|가격낮|낮은가격|안비싼|비싸지않")
+# '비싼 거/제일 비싼 음료' — 비싼 순 요청 (안 비싼·비싸지 않은은 저렴 쪽)
+_RE_EXPENSIVE = _rx(r"비싼(?:거|걸|것|메뉴|음료)|제일비싼|가장비싼|젤비싼|최고가|고가|프리미엄")
+_RE_NOT_EXPENSIVE = _rx(r"안비싼|비싸지않|안비싸")
+# '제일/가장/젤' — 하나만 골라 달라는 최상급
+_RE_SUPERLATIVE = _rx(r"제일|가장|젤|최저가|최고가")
+# '두 번째로 싼 거 / 세 번째로 비싼 거' — 가격 순위 지정
+_RE_RANK = _rx(r"(첫|한|두|세|네|다섯|\d+)번째(?:로)?(싼|저렴|비싼)")
+_RANK_WORDS = {"첫": 1, "한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
+# '다음 가격대 / 그다음으로 싼 거 / 더 비싼 거' = 방금 보여 준 것보다 위, '더 싼 거' = 아래
+_RE_STEP_UP = _rx(r"다음(?:으로|에)?(?:가격대|가격|싼|저렴|비싼)|다음가격|더비싼|조금더비싼|좀더비싼|더높은가격|한단계위|위가격대")
+_RE_STEP_DOWN = _rx(r"더싼|더저렴|조금더싼|좀더싼|더낮은가격|한단계아래|아래가격대")
+# '2000원짜리 / 3천원대 / 3000원 정도 / 4000원 이상' — 이하 말고 다른 가격 표현
+_RE_PRICE_AROUND = _rx(r"(\d+(?:,\d{3})*)(천|만)?원(짜리|대|정도|쯤|가량|이상|넘는|부터)")
+# '만원 이하 / 천원 이하' — 숫자 없이 단위만 말한 상한
+_RE_PRICE_UNIT = _rx(r"(?<![\d일이삼사오육칠팔구])(천|만)원(?:이하|미만|아래|밑|이내|까지|안쪽)")
 # 가격 상한 표현('5천원 이하', '4500원 미만') / _RE_PRICE_KO 는 한글 숫자('삼천원 이하')
 _RE_PRICE_DIGIT = _rx(r"(\d+(?:,\d{3})*)(천|만)?원?(?:이하|미만|아래|밑|이내|까지|안쪽|보다싼|보다저렴)")
 _KO_DIGIT = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
@@ -111,7 +128,13 @@ class Conditions:
     categories: list = field(default_factory=list)
     exclude_categories: list = field(default_factory=list)
     max_price: Optional[int] = None
+    min_price: Optional[int] = None  # '4000원 이상' / '3천원대'
+    price_label: str = ""  # '2,000원짜리' 같이 안내문에 쓸 가격 표현(이하는 max_price 로 만든다)
     cheap: bool = False
+    expensive: bool = False  # 비싼 순 요청
+    rank: int = 0  # '두 번째로 싼 거' → 2
+    step: str = ""  # 'up'(다음 가격대·더 비싼 거) / 'down'(더 싼 거)
+    superlative: bool = False  # '제일/가장' — 하나만 골라 달라는 말
     limit: Optional[int] = None
     # 연령대 프로필로 채운 경우: 안내 머리말 / 이름에 들어 있으면 뺄 말 / 먼저 보여 줄 이름 단어 / 종류를 프로필이 정했는지
     audience: str = ""
@@ -125,7 +148,8 @@ class Conditions:
     def is_empty(self) -> bool:
         return not (
             self.temperature or self.caffeine is not None or self.tags or self.exclude_tags
-            or self.categories or self.exclude_categories or self.max_price or self.cheap or self.audience
+            or self.categories or self.exclude_categories or self.max_price or self.min_price or self.cheap
+            or self.expensive or self.rank or self.step or self.audience
         )
 
     # 조건을 '카페인 없는 달콤한 시원한 커피' 같은 문구로 변환(안내문 머리말용)
@@ -133,10 +157,18 @@ class Conditions:
         parts = [self.audience_label] if self.audience_label else []
         if self.exclude_categories and set(self.exclude_categories) >= set(_COFFEE_CATEGORIES):
             parts.append("커피 말고")
-        if self.max_price:
+        if self.price_label:
+            parts.append(self.price_label)
+        elif self.max_price:
             parts.append(f"{self.max_price:,}원 이하")
+        elif self.rank:
+            parts.append(f"{self.rank}번째로 {'비싼' if self.expensive else '저렴한'}")
+        elif self.step:
+            parts.append("다음 가격대의" if self.step == "up" else "더 저렴한")
         elif self.cheap:
-            parts.append("저렴한")
+            parts.append("가장 저렴한" if self.superlative else "저렴한")
+        elif self.expensive:
+            parts.append("가장 비싼" if self.superlative else "비싼")
         if self.caffeine is False and not self.audience:  # 아기·어린이 프로필은 카페인 없음이 기본이라 말머리에서 뺀다
             parts.append("카페인 없는")
         elif self.caffeine is True:
@@ -182,6 +214,29 @@ def _parse_price(text_norm: str) -> Optional[int]:
         value = _KO_DIGIT[m.group(1)]
         return value * (1000 if m.group(2) == "천" else 10000)
     return None
+
+
+# '2000원짜리/3천원대/4000원 이상' → (최소, 최대, 안내 문구). 없으면 None
+def _parse_price_range(text_norm: str) -> Optional[tuple]:
+    m = _RE_PRICE_AROUND.search(text_norm)
+    if not m:
+        return None
+    value = int(m.group(1).replace(",", ""))
+    unit, kind = m.group(2), m.group(3)
+    if unit == "천":
+        value *= 1000
+    elif unit == "만":
+        value *= 10000
+    elif value < 100:
+        return None
+    if kind == "짜리":
+        return value, value, f"{value:,}원짜리"
+    if kind in ("대", "데"):  # 3천원대 → 3000~3999 (normalize_text 가 '대'를 '데'로 바꾸므로 둘 다 받는다)
+        step = 10000 if value >= 10000 else 1000
+        return value, value + step - 1, f"{value:,}원대"
+    if kind in ("정도", "쯤", "가량"):
+        return max(value - 500, 0), value + 500, f"{value:,}원 정도"
+    return value, None, f"{value:,}원 이상"  # 이상/넘는/부터
 
 
 # 문장 → Conditions. 순서: 온도(둘 다 말하면 무시) → 카페인 → 카테고리 → 부정 태그 → 긍정 태그 → 가격 → 저렴 → 개수
@@ -240,12 +295,32 @@ def parse_conditions(text: str) -> Conditions:
 
     # 가격 상한 / 저렴 정렬
     c.max_price = _parse_price(t)
+    if c.max_price is None:
+        mu = _RE_PRICE_UNIT.search(t)
+        if mu:
+            c.max_price = 1000 if mu.group(1) == "천" else 10000
+    around = _parse_price_range(t) if c.max_price is None else None
+    if around:
+        c.min_price, c.max_price, c.price_label = around
     c.cheap = bool(_RE_CHEAP.search(t))
+    c.expensive = bool(_RE_EXPENSIVE.search(t)) and not _RE_NOT_EXPENSIVE.search(t) and not c.cheap
+    c.superlative = (c.cheap or c.expensive) and bool(_RE_SUPERLATIVE.search(t))
+    mr = _RE_RANK.search(t)
+    if mr:  # '두번째로 싼 거' — 순위가 있으면 그 순위 하나만 보여 준다
+        c.rank = to_int(mr.group(1), _RANK_WORDS, 1) if not mr.group(1).isdigit() else int(mr.group(1))
+        c.expensive, c.cheap = (mr.group(2) == "비싼"), (mr.group(2) != "비싼")
+        c.superlative = False
+    elif _RE_STEP_UP.search(t):
+        c.step = "up"
+    elif _RE_STEP_DOWN.search(t):
+        c.step = "down"
 
     c.show_all = bool(_RE_SHOW_ALL.search(t))
 
     # 추천 개수(1~5)
     m = _RE_LIMIT.search(t)
+    if m and c.superlative and m.group(0).endswith("잔"):
+        m = None  # '제일 싼 거 두 잔'의 두 잔은 추천 개수가 아니라 주문 수량
     if m:
         g = m.group(1)
         n = to_int(g, _NUM_WORDS, DEFAULT_LIMIT)
@@ -274,6 +349,8 @@ def _matches(menu: dict, c: Conditions, tags: list) -> bool:
         return False
     if c.max_price and menu["price"] > c.max_price:
         return False
+    if c.min_price and menu["price"] < c.min_price:
+        return False
     if any(w in menu["name"] for w in c.exclude_names):
         return False
     return True
@@ -283,6 +360,8 @@ def _matches(menu: dict, c: Conditions, tags: list) -> bool:
 def _rank(menus: list, c: Conditions) -> list:
     if c.cheap:
         return sorted(menus, key=lambda m: (m["price"], m["id"]))
+    if c.expensive:
+        return sorted(menus, key=lambda m: (-m["price"], m["id"]))
     if c.temperature is None:
         return sort_by_season(menus)
     return sorted(menus, key=lambda m: m["id"])
@@ -345,7 +424,7 @@ def recommend_by_conditions(text: str, menus: list) -> Optional[Recommendation]:
         return None
 
     # 추천 개수 / 필수 태그 목록 / 완화한 태그 기록
-    limit = c.limit or (len(menus) if c.show_all else DEFAULT_LIMIT)  # '다 알려줘'면 맞는 메뉴 전부
+    limit = c.limit or (1 if c.superlative else len(menus) if c.show_all else DEFAULT_LIMIT)  # 최상급이면 하나 / '다 알려줘'면 맞는 메뉴 전부
     required = list(c.tags)
     relaxed = []
 
@@ -372,12 +451,34 @@ def recommend_by_conditions(text: str, menus: list) -> Optional[Recommendation]:
 
     # 정렬(저렴순/태그 일치 많은 순) 후, 종류 지정이 없으면 다양하게 섞어서 개수만큼 선택
     picked = _rank(matched, c)
-    if (required or c.prefer_names) and not c.cheap:
+    by_price = sorted(matched, key=lambda m: (m["price"], m["id"]))
+    st = current_state()
+    if c.rank:  # '두번째로 싼 거' — 가격순으로 줄 세워 그 순위 하나
+        order_ = by_price if not c.expensive else by_price[::-1]
+        if c.rank > len(order_):
+            return Recommendation(answer=f"{c.rank}번째까지는 메뉴가 없어요. 다른 조건으로 말씀해 주세요.", menus=[], found=False)
+        picked = [order_[c.rank - 1]]
+        limit = 1
+    elif c.step:  # '다음 가격대' — 방금 보여 준 메뉴보다 위(또는 아래)에서 가장 가까운 가격대
+        ref = st.price_ref or ()
+        if c.step == "up":
+            pool = [m for m in by_price if not ref or m["price"] > ref[1]]
+            tier = pool[0]["price"] if pool else None
+        else:
+            pool = [m for m in by_price if ref and m["price"] < ref[0]]
+            tier = pool[-1]["price"] if pool else None
+        if tier is None:
+            word = "비싼" if c.step == "up" else "저렴한"
+            return Recommendation(answer=f"더 {word} 메뉴는 없어요. 다른 조건으로 말씀해 주세요.", menus=[], found=False)
+        picked = [m for m in pool if m["price"] == tier]
+        c.cheap, c.expensive = c.step == "down", c.step == "up"  # 아래 정렬·다양화 단계가 순서를 다시 섞지 않게 표시
+        limit = DEFAULT_LIMIT
+    if (required or c.prefer_names) and not c.cheap and not c.expensive:
         # 맛 태그가 많이 맞는 순 → (연령대 프로필의) 먼저 보여 줄 이름 → 과일 맛 → 메뉴 번호 순
         picked.sort(key=lambda m: (-len(set(required) & set(m.get("tags", []))),
                                    -(2 if any(w in m["name"] for w in c.prefer_names) else 1 if "과일" in m.get("tags", []) and c.audience in ("baby", "child") else 0),
                                    m["id"]))
-    diversify = (not c.categories or c.audience) and not c.cheap and not c.show_all
+    diversify = (not c.categories or c.audience) and not c.cheap and not c.expensive and not c.show_all
     if diversify and c.temperature is None and season_of(_season.today().month) != "봄가을":
         picked = _season_pick(picked, limit)  # 계절에 맞는 메뉴를 먼저 담고 한 자리는 다른 메뉴에 남긴다
     elif diversify:
@@ -385,6 +486,8 @@ def recommend_by_conditions(text: str, menus: list) -> Optional[Recommendation]:
     else:
         picked = picked[:limit]
 
+    if picked:
+        st.price_ref = (min(m["price"] for m in picked), max(m["price"] for m in picked))  # 다음 "더 비싼 거"의 기준
     lines = [f"{i}. {_display_name(m, c)} ({m['price']:,}원)" for i, m in enumerate(picked, 1)]
 
     # 안내 머리말 + 번호 목록. 조건을 완화했으면 '그 조건을 빼고 골라봤어요'로 알려 준다
@@ -401,6 +504,12 @@ def recommend_by_conditions(text: str, menus: list) -> Optional[Recommendation]:
         menus=[_display_name(m, c) for m in picked],
         relaxed=list(reversed(relaxed)),
     )
+
+
+# 가격 조건(저렴·비싼·N원 이하/이상/짜리/대)을 말했는지 — fast_intent 가 '제일 싼 거 줘'를 추천으로 보낼 때 쓴다
+def has_price_condition(text: str) -> bool:
+    c = parse_conditions(text)
+    return bool(c.cheap or c.expensive or c.max_price or c.min_price or c.rank or c.step)
 
 
 # 품절 메뉴의 대체 메뉴: 같은 카테고리(없으면 카페인 여부가 같은 메뉴) 중 태그가 많이 겹치고 가격이 비슷한 순

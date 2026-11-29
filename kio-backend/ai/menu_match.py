@@ -188,6 +188,45 @@ def _flavor_vocab(menus: list[dict]) -> list[str]:
     return sorted(vocab, key=len, reverse=True)
 
 
+# 카페 메뉴판에 없는 베이커리·디저트·식사·주류 말. 주문/문의 말투와 함께 나오면 '없는 메뉴'라고 바로 안내한다.
+# (관리자가 이런 이름의 메뉴를 등록해 두었으면 아래 검사에서 제외된다)
+_NON_MENU_WORDS = [
+    "치즈케이크", "조각케이크", "롤케이크", "생크림케이크", "초코케이크", "케이크", "케익", "크루아상", "크로와상", "크로아상",
+    "마카롱", "쿠키", "스콘", "머핀", "식빵", "베이글", "바게트", "샌드위치", "샌드위츠", "토스트", "와플", "크로플", "도넛", "도너츠",
+    "타르트", "에그타르트", "파이", "브라우니", "마들렌", "휘낭시에", "페이스트리", "카스테라", "소금빵", "빵", "샐러드",
+    "김밥", "라면", "떡볶이", "햄버거", "피자", "파스타", "치킨", "김치찌개", "핫도그", "볶음밥", "덮밥", "밥",
+    "아이스크림", "빙수", "팥빙수", "젤라또", "푸딩", "과자", "초콜릿", "초콜렛", "사탕", "젤리",
+    "맥주", "소주", "와인", "막걸리", "위스키", "칵테일",
+]
+_RE_LIKE_WORD = rx_keep(r"추천|비슷|같은|느낌|들어간|들어있")  # "케이크 같은 단 음료 추천해줘" — 그 음식을 달라는 말이 아니다
+_RE_ASK_OR_ORDER = rx_keep(r"주세요|주셔|줘|줄래|주라|담아|할게|하겠|시킬게|먹을게|먹고싶|먹을래|주문|있나|있어|있을까|없나|없어|팔아|팔고|파나|파세|\?")
+
+
+# "치즈케이크 주세요" / "마카롱 있어요?" — 메뉴판에 없는 베이커리·디저트·식사·주류 → (안내 문구). 해당 없으면 None
+def non_menu_word(query: str, menus: list[dict]) -> str | None:
+    qn = normalize_text(query)
+    if not _RE_ASK_OR_ORDER.search(qn) or _RE_LIKE_WORD.search(qn):
+        return None
+    menu_names_n = [normalize_text(m["name"]) for m in menus]
+    for word in sorted(_NON_MENU_WORDS, key=len, reverse=True):
+        wn = normalize_text(word)
+        if wn not in qn:
+            continue
+        if any(wn in nn for nn in menu_names_n):
+            continue  # 관리자가 그런 이름의 메뉴를 등록해 둠
+        return word
+    return None
+
+
+def non_menu_sorry(word: str) -> str:
+    return f"죄송합니다. **{word}**{_josa(word, '은', '는')[len(word):]} 없는 메뉴입니다."
+
+
+def non_menu_item_answer(query: str, menus: list[dict]) -> str | None:
+    word = non_menu_word(query, menus)
+    return f"{non_menu_sorry(word)} 다른 메뉴를 말씀해 주세요." if word else None
+
+
 def missing_menu_answer(query: str, menus: list[dict]) -> tuple[str, list[str]] | None:
     """"블루베리 주스 줘" — 재료+종류 조합이 메뉴판에 없으면 (안내 문구, 비슷한 메뉴 이름들). 있거나 해당 없으면 None."""
     qn = normalize_text(query)

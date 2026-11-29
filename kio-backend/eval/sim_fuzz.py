@@ -77,7 +77,8 @@ def say_order(rng):
         opt.append("샷 추가" if shot == 1 else rng.choice(["샷 추가 두 번", "샷 두 번 추가", "샷 2번 추가"]))
     if light:
         opt.append("연하게")
-    text = f"{rng.choice(FILL)}{form} {' '.join(opt)} {qtxt} {rng.choice(END)}".replace("  ", " ").strip()
+    # 수량을 옵션보다 앞에 말한다("카푸치노 두 개 샷 추가"). "샷 추가 두 개"는 이제 '샷 2개'로 읽는 게 맞아서 수량으로 기대하면 안 된다
+    text = f"{rng.choice(FILL)}{form} {qtxt} {' '.join(opt)} {rng.choice(END)}".replace("  ", " ").strip()
     options = []
     if shot:
         options.append("샷추가" + ("×2" if shot == 2 else ""))

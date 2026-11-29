@@ -19,8 +19,8 @@ import re
 from typing import Optional
 
 from ai import dialog_phrases as P
-from ai.entity import extract_menu, extract_option_details, extract_ordinal_segments
-from ai.vocab import LEVEL_MORE, HOT_CORE, HOT_EXTRA_DIALOG, ICE_CORE, ICE_EXTRA_DIALOG
+from ai.entity import extract_menu, extract_option_details, extract_ordinal_segments, shot_count_only
+from ai.vocab import LEVEL_MORE, TEMP_CONFLICT, HOT_CORE, HOT_EXTRA_DIALOG, ICE_CORE, ICE_EXTRA_DIALOG
 from ai.korean import NUM_WORDS_4, normalize_text, rx as _rx, to_int, unify_ae_e
 from ai.order import DIALOG_ASK_CATEGORIES, _josa
 
@@ -523,6 +523,10 @@ def _answer_more(state: dict, text: str, menus: list[dict], cart_items, detect_c
         again = dict(last, quantity=n)
         msg = P.AGAIN_ADDED.format(item=_describe(again))
         return _result({"queue": [], "stage": "more", "last": [again]}, [again], f"{msg} {P.ASK_MORE_SHORT}")
+    # [2-b] "아니다 그냥 4번만 할게요" — 방금 담은 샷 횟수를 고치는 말은 '아니'가 있어도 끝 표현이 아니다 → 장바구니 명령이 처리
+    n_shot, said_shot = shot_count_only(text)
+    if n_shot and (said_shot or (cart_items and "샷" in str(cart_items[-1]))):
+        return None
     # [3] 끝 표현 → 결제로 이동
     if _DONE.search(t) or _DONE_ANY.search(t):
         return _result(None, [], P.FINISH_PAY, go_payment=True, done=True)
@@ -583,6 +587,10 @@ def _finish_with_defaults(queue: list, menus: list[dict]) -> dict:
 
 
 # '아니/말고/바꿔/로 할래' — 지금 정하던 메뉴를 다른 메뉴로 바꾸겠다는 신호
+# 묻는 도중 "디카페인으로 해주세요" / "카페인 없는 걸로" — 디카페인으로 바꿔 달라는 말 / 질문이면 제외
+_RE_TEMP_CONFLICT = re.compile(TEMP_CONFLICT)
+_RE_DECAF_REQ = _rx(r"디카페인|(?<!디)카페인(?:이)?(?:없는|없이|안들어간|프리)")
+_RE_DECAF_Q = _rx(r"\?|뭐|뭔|무슨|있어|있나|얼마|차이|뭐가|왜")
 _CHANGE_CUE = _rx(r"아니|말고|바꿔|바꿀|바꾸|로할래|로할게|로할께|로하겠|로주세요|로줘")
 _PARTICLE = "는은이가를을도로으만요"
 _HAS_QTY = re.compile(r"(\d+|한|하나|두|둘|세|셋|네|넷|다섯)\s*(?:잔|개|컵)")
@@ -731,6 +739,24 @@ def answer_slot(state: dict, text: str, menus: list[dict],
             return None
         return _swap_menu(state, text, mentioned, by_name, menus)  # "아니 아메리카노로 할래" — 메뉴를 바꾼다
 
+    # [4-a] 온도를 묻는데 "뜨거운 아이스"처럼 상반된 말이 같이 나오면 어느 쪽인지 다시 묻는다
+    if slot == "temperature" and _RE_TEMP_CONFLICT.search(t):
+        return _result({"queue": queue}, [], f"{P.TEMP_CONFLICT} {_question(slot, order)}")
+
+    # [4-b] "디카페인으로 해주세요" — 묻는 도중 디카페인으로 바꿔 달라는 말: 같은 메뉴의 디카페인 버전으로 갈아끼우고 온도·수량·옵션은 그대로 둔다
+    if not mentioned and _RE_DECAF_REQ.search(t) and not _RE_DECAF_Q.search(t):
+        from ai.decaf import decaf_version
+        if order["menu"].startswith("디카페인"):
+            return _result({"queue": queue}, [], f"{P.DECAF_ALREADY} {_question(slot, order)}")
+        new = decaf_version(order["menu"], menus)
+        if not new:
+            return _result({"queue": queue}, [], f"{P.DECAF_NONE.format(menu=order['menu'])} {_question(slot, order)}")
+        order["menu"] = new
+        temps = by_name[new].get("temps") or []
+        if temps and order.get("temperature") not in temps:
+            order["temperature"], order["temp_explicit"] = temps[0], len(temps) == 1
+        return _result({"queue": queue}, [], f"{P.DECAF_SWAPPED.format(new=new)} {_question(slot, order)}")
+
     # [5] 2잔 이상인데 잔마다 온도를 다르게 말했으면 주문을 둘로 나눔(이때 선택 옵션은 묻지 않음)
     if slot == "temperature" and order.get("quantity", 1) >= 2:
         split = _temp_split(text, order["quantity"])
@@ -745,6 +771,17 @@ def answer_slot(state: dict, text: str, menus: list[dict],
             head["lite"] = True
             queue.insert(1, {"order": rest, "asked": ["temperature", *skip], "pending": None, "retries": 0, "lite": True})
             return _advance(queue, [], menus, P.TEMP_SPLIT_ACK.format(hot=hot_n, ice=ice_n))
+
+    # [6-0] 샷 횟수만 말한 경우: 샷을 묻는 중이면 그 횟수로 답한 것("샷 10번이요"), 이미 샷을 정했으면 횟수를 고친다("아 아니다 그냥 4번만 할게요")
+    n_shot, said_shot = shot_count_only(text)
+    if n_shot and slot not in ("shot_amount", "temperature"):
+        shot_detail = next((d for d in order.get("option_details", []) if d.get("kind") == "shot"), None)
+        if shot_detail is not None:
+            shot_detail["count"] = n_shot
+            return _result({"queue": queue}, [], f"샷 {n_shot}번으로 바꿀게요. {_question(slot, order)}")
+        if slot in ("extras", "shot") and not [d for d in extract_option_details(text) if d.get("kind") == "shot"]:
+            text = f"샷 추가 {n_shot}번"
+            t = normalize_text(text)
 
     # [6-a] 샷·연하게를 묻는 중 '아니 아이스로'처럼 온도를 고치는 경우
     if slot != "temperature":  # 샷·연하게를 묻는 중에 "아니 아이스로"처럼 온도를 고치는 경우
